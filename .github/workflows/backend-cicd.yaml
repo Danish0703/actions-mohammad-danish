@@ -1,0 +1,113 @@
+
+name: Backend-CICD
+
+on:
+  push:
+    branches:
+      - main
+      - working-branch
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-cicd.yaml'
+
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-cicd.yaml'
+
+  workflow_dispatch:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: todo_db
+          POSTGRES_USER: todo_user
+          POSTGRES_PASSWORD: todo_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U todo_user -d todo_db"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Run Maven tests
+        env:
+          SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/todo_db
+          SPRING_DATASOURCE_USERNAME: todo_user
+          SPRING_DATASOURCE_PASSWORD: todo_password
+        run: mvn -B clean verify
+
+      - name: Build backend Docker image
+        run: docker build -t todo-backend:latest .
+
+      - name: Validate Docker image
+        run: docker image inspect todo-backend:latest
+
+      - name: Test backend Docker image with PostgreSQL
+        run: |
+          docker run -d \
+            --name backend-test \
+            --network host \
+            -e PORT=8080 \
+            -e SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/todo_db \
+            -e SPRING_DATASOURCE_USERNAME=todo_user \
+            -e SPRING_DATASOURCE_PASSWORD=todo_password \
+            -e SPRING_JPA_HIBERNATE_DDL_AUTO=update \
+            todo-backend:latest
+
+          for i in {1..60}; do
+            if docker logs backend-test 2>&1 | grep -q 'Started .* in'; then
+              echo "Backend started successfully with PostgreSQL"
+              exit 0
+            fi
+
+            if [ "$(docker inspect -f '{{.State.Running}}' backend-test)" != "true" ]; then
+              docker logs backend-test
+              exit 1
+            fi
+
+            sleep 2
+          done
+
+          echo "Backend startup timed out"
+          docker logs backend-test
+          exit 1
+
+      - name: Cleanup containers
+        if: always()
+        run: docker rm -f backend-test || true
+
+      - name: Install Vercel CLI
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        run: npm install --global vercel@latest
+
+      - name: Deploy backend container to Vercel
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.BACKEND_VERCEL_PROJECT_ID }}
+        run: vercel deploy --prod --yes --token="$VERCEL_TOKEN"
