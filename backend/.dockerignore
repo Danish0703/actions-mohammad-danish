@@ -1,7 +1,9 @@
 target/
 .git/
+.gitattributes
 .gitignore
 .idea/
 .vscode/
-*.log
 .env
+.env.*
+*.log
