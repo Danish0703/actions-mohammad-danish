@@ -63,7 +63,7 @@ npm.cmd ci
 npm.cmd run dev
 ```
 
-Open **http://localhost:5173**. The browser calls `http://localhost:8080/api/todos` directly. The backend allows requests from `http://localhost:5173` through CORS. Use Ctrl+C in each terminal to stop the frontend and backend.
+Open **http://localhost:5173**. In development, Vite proxies `/api` requests to `http://localhost:8080`; this avoids a browser cross-origin request. Use Ctrl+C in each terminal to stop the frontend and backend.
 
 ## API
 
@@ -103,4 +103,95 @@ npm.cmd run lint
 
 Credentials, local database files, dependencies, and build output are excluded by `.gitignore`.
 
-For Docker Compose, override `DB_HOST` to the PostgreSQL service name (for example, `db`) and `DB_PORT` to `5432`. A separate backend container cannot reach the database container using `localhost`. Publish database port `5433:5432` to access it from your host at `localhost:5433`.
+## Docker Compose
+
+Docker Compose runs the React app behind Nginx, the Spring Boot API, and PostgreSQL. Nginx proxies `/api` to the backend service, so the browser uses one local origin. The backend reaches PostgreSQL through Docker DNS at `db:5432`; `localhost` would incorrectly point back to the backend container.
+
+1. Create a local environment file and set a non-placeholder password:
+
+   ```powershell
+   Copy-Item .env.example .env
+   notepad .env
+   ```
+
+2. Build and start the full stack:
+
+   ```powershell
+   docker compose up --build
+   ```
+
+   Open **http://localhost:5173**. PostgreSQL is optionally reachable from the host at **localhost:5433**.
+
+3. Stop containers while retaining saved tasks:
+
+   ```powershell
+   docker compose down
+   ```
+
+4. Stop containers and deliberately remove saved database data:
+
+   ```powershell
+   docker compose down --volumes
+   ```
+
+The named `todo_postgres_data` volume retains tasks across normal restarts. To run on different host ports, set `FRONTEND_PORT` and `POSTGRES_HOST_PORT` in `.env`.
+
+## Deployment architecture
+
+Two independent GitHub Actions workflows validate and deploy the applications:
+
+| Workflow | Validates | Trigger paths | Production deployment |
+| --- | --- | --- | --- |
+| `.github/workflows/frontend-cicd.yaml` | npm install, available tests, lint, Vite build, Docker image | `frontend/**` | Push to `main` after validation |
+| `.github/workflows/backend-cicd.yaml` | Maven dependencies, tests against PostgreSQL, JAR build, Docker image | `backend/**` | Push to `main` after validation |
+
+Both workflows also run validation for pull requests targeting `main` and can be run with **workflow_dispatch**. Deployment jobs only run after their corresponding validation job succeeds. Each workflow uses dependency caching and a pinned Vercel CLI release.
+
+Vercel's Git-based deployment is disabled in both project-level `vercel.json` files. Create two Vercel projects with root directories `frontend` and `backend`; the backend configuration selects Vercel's Container runtime and uses the backend `Dockerfile`.
+
+### Required GitHub Actions secrets
+
+| Secret | Purpose |
+| --- | --- |
+| `VERCEL_TOKEN` | Authenticates the Vercel CLI |
+| `VERCEL_ORG_ID` | Vercel account or team identifier |
+| `FRONTEND_VERCEL_PROJECT_ID` | Frontend Vercel project identifier |
+| `BACKEND_VERCEL_PROJECT_ID` | Backend Vercel project identifier |
+
+### Required runtime configuration
+
+Configure these in the appropriate Vercel project rather than committing values to the repository:
+
+| Project | Variable | Value |
+| --- | --- | --- |
+| Frontend | `VITE_API_BASE_URL` | Public backend origin, for example `https://your-backend.vercel.app` |
+| Backend | `CORS_ALLOWED_ORIGINS` | Comma-separated frontend origins, for example `https://your-frontend.vercel.app` |
+
+`VITE_API_BASE_URL` is compiled into the frontend build. The backend honors Vercel's `PORT` automatically, while Docker Compose sets `SERVER_PORT=8080`.
+
+### Neon production database
+
+Use Neon for the deployed backend and keep the Compose PostgreSQL volume local-only:
+
+1. Add a Neon database to the backend Vercel project through the Vercel Marketplace or create it in Neon directly.
+2. In Neon, select the pooled connection endpoint (the host normally contains `-pooler`) closest to the Vercel deployment region.
+3. Set these **production** environment variables in the backend Vercel project from Neon connection details:
+
+   | Variable | Value |
+   | --- | --- |
+   | `DB_HOST` | Neon pooled host |
+   | `DB_PORT` | `5432` |
+   | `DB_NAME` | Neon database name |
+   | `DB_USERNAME` | Neon role |
+   | `DB_PASSWORD` | Neon password |
+   | `DB_SSL_MODE` | `require` |
+   | `DB_MAX_POOL_SIZE` | `5` (adjust cautiously for the Neon connection limit) |
+
+The application builds its JDBC URL with TLS from those variables. Alternatively, set `SPRING_DATASOURCE_URL` to a full JDBC URL such as `jdbc:postgresql://&lt;pooled-host&gt;/&lt;database&gt;?sslmode=require` and keep the username/password in `DB_USERNAME` and `DB_PASSWORD`. Never commit either form of the connection string.
+
+## Deployed URLs
+
+Add the real URLs after the two Vercel projects are created and their secrets/environment variables are configured:
+
+- Frontend: `https://your-frontend.vercel.app`
+- Backend: `https://your-backend.vercel.app`

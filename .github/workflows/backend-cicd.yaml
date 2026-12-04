@@ -1,0 +1,113 @@
+name: Backend CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - backend/**
+      - compose.yaml
+      - .github/workflows/backend-cicd.yaml
+  push:
+    branches: [main]
+    paths:
+      - backend/**
+      - compose.yaml
+      - .github/workflows/backend-cicd.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate backend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DB_HOST: localhost
+      DB_PORT: 5432
+      DB_NAME: todo_app
+      DB_USERNAME: todo_app
+      DB_PASSWORD: todo_app_ci
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: todo_app
+          POSTGRES_USER: todo_app
+          POSTGRES_PASSWORD: todo_app_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U todo_app -d todo_app"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Prepare Maven wrapper
+        run: chmod +x mvnw
+
+      - name: Resolve Maven dependencies
+        run: ./mvnw -B -ntp dependency:go-offline
+
+      - name: Run backend tests
+        run: ./mvnw -B -ntp test
+
+      - name: Build application
+        run: ./mvnw -B -ntp package -DskipTests
+
+      - name: Build Docker image
+        run: docker build --tag todo-backend:${{ github.sha }} .
+
+      - name: Validate Docker image
+        run: docker image inspect todo-backend:${{ github.sha }}
+
+  deploy:
+    name: Deploy backend to Vercel
+    needs: validate
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment: production
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.BACKEND_VERCEL_PROJECT_ID }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Vercel CLI
+        run: npm install --global vercel@68.6.0
+
+      - name: Pull Vercel configuration
+        run: vercel pull --yes --environment=production
+
+      - name: Deploy container
+        run: vercel deploy --prod --yes

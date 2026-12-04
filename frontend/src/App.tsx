@@ -12,8 +12,11 @@ type Todo = {
 }
 type Filter = 'all' | 'active' | 'completed'
 
+const apiOrigin = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
+const apiBasePath = apiOrigin + '/api/todos'
+
 async function api<T>(path = '', options?: RequestInit): Promise<T> {
-  const response = await fetch(`/api/todos${path}`, {
+  const response = await fetch(`${apiBasePath}${path}`, {
     ...options,
     headers: { 'Content-Type': 'application/json', ...options?.headers },
   })
