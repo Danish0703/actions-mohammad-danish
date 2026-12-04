@@ -191,7 +191,6 @@ The application builds its JDBC URL with TLS from those variables. Alternatively
 
 ## Deployed URLs
 
-Add the real URLs after the two Vercel projects are created and their secrets/environment variables are configured:
-
-- Frontend: `https://your-frontend.vercel.app`
-- Backend: `https://your-backend.vercel.app`
+- Public GitHub repository: https://github.com/Danish0703/actions-mohammad-danish
+- Frontend: https://actions-mohammad-danish-frontend.vercel.app
+- Backend: https://actions-mohammad-danish-backend.vercel.app
